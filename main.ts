@@ -1,20 +1,12 @@
-// A Rubik's cube solver for make.fun's rubiks-cube-solver-01: short solutions in the half-turn metric.
-//
-// Every solution is split into three parts: an opening, a middle that stays inside the subgroup
-// H = <U, D, R2, L2, F2, B2>, and an ending. Opening and ending use all 18 moves; the middle is found by a search
-// inside H. Each cube is looked at along its three axes, as itself and as its inverse (six views). The phase-one
-// coordinates of a cube do not change when it is multiplied on the left by an element of H, so endings are never
-// enumerated as moves: a list of all phase-one states up to six moves from solved, relabelled per view, gives the
-// start of every opening. Work is counted, never timed, so two runs write the same answers.
-// Plain JavaScript, so Node 22 runs it as it is.
+// Rubik's cube solver: opening + middle inside <U, D, R2, L2, F2, B2> + ending, over three axes and the inverse.
+// Endings come from a list of phase-one states up to 6 moves out; all work is counted, never timed.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const IN = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const BUDGET = Number(process.argv[2] ?? 1e8); // counted search steps for the whole set
+const BUDGET = Number(process.argv[2] ?? 1e8);
 
-// ---------- the facelets: Kociemba's order, faces U R F D L B, rows as seen from outside ----------
 const NORMAL = [[0, 1, 0], [1, 0, 0], [0, 0, 1], [0, -1, 0], [-1, 0, 0], [0, 0, -1]];
 const POS = [], FACE = [];
 for (let f = 0; f < 6; f++)
@@ -28,13 +20,10 @@ const same = (p, q) => p[0] === q[0] && p[1] === q[1] && p[2] === q[2];
 const dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
 const faceOf = (n) => NORMAL.findIndex((m) => same(m, n));
 const faceletAt = (p, f) => POS.findIndex((q, i) => FACE[i] === f && same(p, q));
-// A quarter turn of a vector, clockwise as seen from the tip of the axis n.
 const quarter = (n, v) => {
   const d = dot(n, v);
   return [n[0] * d - n[1] * v[2] + n[2] * v[1], n[1] * d - n[2] * v[0] + n[0] * v[2], n[2] * d - n[0] * v[1] + n[1] * v[0]];
 };
-// Moves the stickers by rot: only those of one layer (a face turn), or all of them with their colours renamed
-// (the whole cube turned in the hand).
 function rotate(s, rot, layer) {
   const out = s.slice();
   for (let i = 0; i < 54; i++)
@@ -42,22 +31,18 @@ function rotate(s, rot, layer) {
   return out;
 }
 
-// ---------- cubies ----------
 const CORNER = [[1, 1, 1], [-1, 1, 1], [-1, 1, -1], [1, 1, -1], [1, -1, 1], [-1, -1, 1], [-1, -1, -1], [1, -1, -1]];
 const EDGE = [[1, 1, 0], [0, 1, 1], [-1, 1, 0], [0, 1, -1], [1, -1, 0], [0, -1, 1], [-1, -1, 0], [0, -1, -1], [1, 0, 1], [-1, 0, 1], [-1, 0, -1], [1, 0, -1]];
 const stickers = (p) => [...POS.keys()].filter((i) => same(POS[i], p));
 const det = (a, b, c) => a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
-// A corner's facelets: the U or D one first, then the other two, turning the same way round at every corner.
 const CF = CORNER.map((p) => {
   const [a, b, c] = stickers(p).sort((i, j) => (FACE[i] % 3 ? 1 : 0) - (FACE[j] % 3 ? 1 : 0));
   return det(NORMAL[FACE[a]], NORMAL[FACE[b]], NORMAL[FACE[c]]) < 0 ? [a, b, c] : [a, c, b];
 });
-// An edge's facelets: the U or D one first, else the F or B one, so every move of H keeps the orientation.
 const EF = EDGE.map((p) => stickers(p).sort((i, j) => [0, 2, 1][FACE[i] % 3] - [0, 2, 1][FACE[j] % 3]));
 const CC = CF.map((fs) => fs.map((i) => FACE[i]));
 const EC = EF.map((fs) => fs.map((i) => FACE[i]));
 
-// A cube as cubies: cp[i] is the corner at place i, co[i] where its U or D sticker sits; ep, eo the same for edges.
 function parse(s) {
   const c = { cp: [], co: [], ep: [], eo: [] };
   CF.forEach((fs, i) => {
@@ -72,7 +57,6 @@ function parse(s) {
   });
   return c;
 }
-// a then b.
 const mul = (a, b) => ({
   cp: b.cp.map((p) => a.cp[p]),
   co: b.cp.map((p, i) => (a.co[p] + b.co[i]) % 3),
@@ -86,7 +70,6 @@ function inverse(c) {
   return d;
 }
 const ID = parse(FACE);
-// Move m = 3 x face + power (0 clockwise quarter, 1 half, 2 counter-clockwise quarter).
 const MOVE = [];
 for (let f = 0; f < 6; f++) {
   const q = parse(rotate(FACE, (v) => quarter(NORMAL[f], v), (p) => dot(p, NORMAL[f]) === 1));
@@ -98,17 +81,14 @@ const inv = (m) => m - (m % 3) + 2 - (m % 3);
 const HM = [0, 1, 2, 9, 10, 11, 4, 13, 7, 16]; // U U2 U' D D2 D' R2 L2 F2 B2
 const ISH = MOVE.map((_, m) => HM.includes(m));
 const MF = Uint8Array.from(MOVE, (_, m) => (m / 3) | 0);
-// Moves allowed after a turn of face l (index l + 1, 0 at the start): never the same face, and of two opposite
-// faces (which commute) only U before D, R before L, F before B.
 const ALLOW = [-1, 0, 1, 2, 3, 4, 5].map((l) => MOVE.reduce((a, _, m) => (MF[m] === l || MF[m] === l - 3 ? a : a | (1 << m)), 0));
-const permute = (p, q) => q.map((i) => p[i]); // p then q, on places only
+const permute = (p, q) => q.map((i) => p[i]);
 
-// ---------- coordinates and their move tables ----------
 const choose = (n, k) => { let r = n < k ? 0 : 1; for (let i = 0; i < k; i++) r = (r * (n - i)) / (i + 1); return r; };
 const twist = (c) => c.co.slice(0, 7).reduce((t, x) => 3 * t + x, 0);
 const flip = (c) => c.eo.slice(0, 11).reduce((t, x) => 2 * t + x, 0);
 const slice = (c) => { let s = 0, k = 0; c.ep.forEach((e, p) => { if (e >= 8) s += choose(p, ++k); }); return s; };
-const SLICE0 = 494; // the slice coordinate of every cube in H
+const SLICE0 = 494;
 function withTwist(t) {
   const co = [];
   let sum = 0;
@@ -168,8 +148,6 @@ for (let r = 0; r < 24; r++) {
   HM.forEach((m, k) => { SPM[r * 10 + k] = rank(MOVE[m].ep.slice(8).map((q) => p[q - 8]), 4); });
 }
 
-// ---------- distance tables ----------
-// Distances over pairs (a, b) of coordinates, a moved by table A (row length sa, columns ka), b by B (sb, kb).
 function bfs(na, nb, start, A, sa, ka, B, sb, kb) {
   const n = na * nb, T = new Uint8Array(n).fill(255);
   T[start] = 0;
@@ -191,12 +169,10 @@ const TS = bfs(2187, 495, SLICE0, TM, 18, ALL, SM, 18, ALL);
 const FS = bfs(2048, 495, SLICE0, FM, 18, ALL, SM, 18, ALL);
 const CS = bfs(40320, 24, 0, CPM, 18, HMA, SPM, 10, TEN);
 const ES = bfs(40320, 24, 0, UDM, 10, TEN, SPM, 10, TEN);
-const CD = bfs(40320, 1, 0, CPM, 18, HMA, null, 0, TEN); // corners alone, inside H
+const CD = bfs(40320, 1, 0, CPM, 18, HMA, null, 0, TEN);
 
-// Every phase-one state up to six moves from solved, in a hash table (key + 1, then distance | moves that lower it << 3),
-// and as lists by distance: these are the endings, and the exact distance near the end of an opening.
-const key = (t, f, s) => (t * 2048 + f) * 495 + s; // up to 2.2e9: unsigned 32 bits
-const HB = 21, HMASK = (2 << HB) - 2, HT = new Uint32Array(2 << HB); // pairs side by side: one cache line a probe
+const key = (t, f, s) => (t * 2048 + f) * 495 + s;
+const HB = 21, HMASK = (2 << HB) - 2, HT = new Uint32Array(2 << HB);
 function slot(k) {
   let i = (Math.imul(k ^ (k >>> 13), 0x5bd1e995) >>> (32 - HB)) << 1;
   while (HT[i] !== 0 && HT[i] !== k + 1) i = (i + 2) & HMASK;
@@ -207,7 +183,7 @@ const LT = [], LF = [], LS = [];
   const AT = new Uint16Array(1 << 21), AF = new Uint16Array(1 << 21), AS = new Uint16Array(1 << 21);
   AS[0] = SLICE0;
   HT[slot(key(0, 0, SLICE0))] = key(0, 0, SLICE0) + 1;
-  for (let d = 0, lo = 0, hi = 1; ; d++) { // the states d moves out sit at lo .. hi - 1
+  for (let d = 0, lo = 0, hi = 1; ; d++) {
     LT.push(AT.subarray(lo, hi)); LF.push(AF.subarray(lo, hi)); LS.push(AS.subarray(lo, hi));
     if (d === 6) break;
     let n = hi;
@@ -222,7 +198,6 @@ const LT = [], LF = [], LS = [];
     hi = n;
   }
 }
-// Every state within seven moves, as three bits inside one 32-bit word of a 16 MB filter (false hits only cost time).
 const BW = new Int32Array(1 << 22);
 let bword = 0;
 function bbits(k) {
@@ -239,7 +214,6 @@ for (let d = 0; d <= 6; d++)
       BW[bword] |= b;
     }
 
-// ---------- views: the cube turned so that one of its axes is U-D, as it is or inverted ----------
 const TW = [...Array(2187).keys()].map((t) => withTwist(t).co);
 const FL = [...Array(2048).keys()].map((f) => withFlip(f).eo);
 const SL = [...Array(495).keys()].map((k) => withSlice(k).ep);
@@ -250,7 +224,6 @@ function views(s) {
     const c = parse(rotate(s, rot));
     return [false, true].map((isInv) => {
       const x = isInv ? inverse(c) : c;
-      // The phase-one coordinates of (ending then x), each a relabelling of the ending's own.
       const T = new Uint16Array(2187), F = new Uint16Array(2048), S = new Uint16Array(495);
       for (let t = 0; t < 2187; t++) { let v = 0; for (let i = 0; i < 7; i++) v = 3 * v + ((TW[t][x.cp[i]] + x.co[i]) % 3); T[t] = v; }
       for (let f = 0; f < 2048; f++) { let v = 0; for (let i = 0; i < 11; i++) v = 2 * v + (FL[f][x.ep[i]] ^ x.eo[i]); F[f] = v; }
@@ -259,12 +232,10 @@ function views(s) {
     });
   });
 }
-// A view's move list as moves of the cube as given.
 function original(V, seq) {
   const s = V.isInv ? seq.slice().reverse().map(inv) : seq;
   return s.map((m) => 3 * V.back[(m / 3) | 0] + (m % 3));
 }
-// Merges neighbouring turns of one face (also across a turn of the opposite face).
 function simplify(seq) {
   const out = [];
   for (const m of seq) {
@@ -280,16 +251,12 @@ function simplify(seq) {
   return out;
 }
 
-// ---------- the search ----------
 let steps = 0, limit = Infinity, stopped = false;
 let cube, V, E0, E1, E2, eLen, seqs, endFace = -1;
 const path = new Uint8Array(32), mid = new Uint8Array(32);
 
-// The actual move lists of the current ending state (all of its shortest ones), found by walking down the distances.
 function endings() {
   const out = [], seq = [];
-  // seq holds the ending's moves last first; cp, ep are those moves then the view's cube (one move more on the left
-  // at each step down).
   const walk = (t, f, s, d, next, cp, ep) => {
     if (d === 0) {
       out.push({ m: seq.slice().reverse(), cp: rank(cp, 8), ep });
@@ -322,7 +289,6 @@ function middle(cp, ud, sp, r, last, n) {
   return false;
 }
 
-// An opening of n moves brought (ending then view cube) into H: try every ending move list with a middle.
 function found(n) {
   if (seqs === null) seqs = endings();
   const L = n + eLen, last = n ? (path[n - 1] / 3) | 0 : -1;
@@ -345,7 +311,6 @@ function found(n) {
   }
 }
 
-// The opening from a state that passed the two phase-one tables for r moves left.
 function open(t, f, s, r, last, n) {
   if (++steps > limit) { stopped = true; return; }
   if (r === 0) {
@@ -363,7 +328,7 @@ function open(t, f, s, r, last, n) {
       if (HT[j] === 0) return;
       const v = HT[j + 1], d = v & 7;
       if (d > r) return;
-      if (d === r) return exact(v, t, f, s, r, last, n); // no slack left
+      if (d === r) return exact(v, t, f, s, r, last, n);
     }
   }
   const t18 = t * 18, f18 = f * 18, s18 = s * 18, r1 = r - 1;
@@ -380,7 +345,6 @@ function open(t, f, s, r, last, n) {
   }
 }
 
-// The rest of an opening from a state exactly r moves from H (v its table value): only moves that bring H closer.
 function exact(v, t, f, s, r, last, n) {
   let mask = ALLOW[last + 1] & (v >>> 3);
   const t18 = t * 18, f18 = f * 18, s18 = s * 18;
@@ -396,12 +360,11 @@ function exact(v, t, f, s, r, last, n) {
   }
 }
 
-// Every solution of outer length L (opening + ending) with an ending of e moves, over the six views.
 function unit(c, L, e) {
   cube = c;
   eLen = e;
   for (let v = 0; v < 6; v++) {
-    if (2 * e === L && v % 2) continue; // an inverse view only swaps opening and ending
+    if (2 * e === L && v % 2) continue;
     V = c.V[v];
     const lt = LT[e], lf = LF[e], ls = LS[e];
     for (let i = 0; i < lt.length; i++) {
@@ -415,18 +378,15 @@ function unit(c, L, e) {
   }
 }
 
-// ---------- the set ----------
 const ids = readdirSync(IN).filter((id) => /^i\d+$/.test(id)).sort();
 const cubes = ids.map((id) => {
   const s = [...readFileSync(join(IN, id, 'cube.txt'), 'utf8').trim()].map((ch) => 'URFDLB'.indexOf(ch));
   return { id, c: parse(s), V: views(s), best: 99, sol: [], next: 0 };
 });
-// Outer lengths up to 11 are cheap: run them for every cube (and 12 with no ending if one is still unsolved).
 for (const c of cubes) {
   for (let L = 0; L <= 11; L++) for (let e = 0; e <= Math.min(6, L >> 1); e++) unit(c, L, e);
   for (let L = 12; c.best === 99 && L <= 20; L++) unit(c, L, 0);
 }
-// Then units of outer length 12 and 13 (and 14), each to the cube where it is worth most for its typical cost.
 const PLAN = [[12, 5], [12, 4], [12, 3], [12, 2], [12, 1], [12, 6], [12, 0], [13, 6], [13, 5], [13, 3], [13, 4], [13, 2], [13, 1], [13, 0], [14, 6], [14, 5], [14, 4], [14, 3], [14, 2], [14, 1], [14, 0]];
 const COST = { 12: [8, 2.3, 2.1, 1.8, 1.6, 1.3, 3.3], 13: [86, 26, 24, 22, 19, 18, 13], 14: [900, 270, 250, 230, 200, 190, 130] };
 const value = (b) => (b >= 19 ? 100 : b === 18 ? 50 : b === 17 ? 20 : b === 16 ? 4 : b === 15 ? 0.5 : 0);

@@ -1,5 +1,4 @@
-// Rubik's cube solver: opening + middle inside <U, D, R2, L2, F2, B2> + ending, over three axes and the inverse.
-// Endings come from a list of phase-one states up to 6 moves out; all work is counted, never timed.
+// Cube solver: opening, middle in <U, D, R2, L2, F2, B2>, ending from phase-one states; six views.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -78,7 +77,7 @@ for (let f = 0; f < 6; f++) {
 const run = (c, moves) => moves.reduce((x, m) => mul(x, MOVE[m]), c);
 const solved = (c) => ['cp', 'co', 'ep', 'eo'].every((k) => c[k].every((x, i) => x === ID[k][i]));
 const inv = (m) => m - (m % 3) + 2 - (m % 3);
-const HM = [0, 1, 2, 9, 10, 11, 4, 13, 7, 16]; // U U2 U' D D2 D' R2 L2 F2 B2
+const HM = [0, 1, 2, 9, 10, 11, 4, 13, 7, 16];
 const ISH = MOVE.map((_, m) => HM.includes(m));
 const MF = Uint8Array.from(MOVE, (_, m) => (m / 3) | 0);
 const ALLOW = [-1, 0, 1, 2, 3, 4, 5].map((l) => MOVE.reduce((a, _, m) => (MF[m] === l || MF[m] === l - 3 ? a : a | (1 << m)), 0));
@@ -109,12 +108,13 @@ function withSlice(s) {
     if (k && s >= choose(p, k)) { s -= choose(p, k--); ep[p] = a++; } else ep[p] = b++;
   return { ...ID, ep };
 }
+const POP = new Uint8Array(256);
+for (let i = 1; i < 256; i++) POP[i] = POP[i >> 1] + (i & 1);
 function rank(p, n) {
-  let r = 0;
+  let r = 0, u = 0;
   for (let i = 0; i < n; i++) {
-    let c = 0;
-    for (let j = i + 1; j < n; j++) if (p[j] < p[i]) c++;
-    r = r * (n - i) + c;
+    r = r * (n - i) + p[i] - POP[u & ((1 << p[i]) - 1)];
+    u |= 1 << p[i];
   }
   return r;
 }
@@ -151,16 +151,19 @@ for (let r = 0; r < 24; r++) {
 function bfs(na, nb, start, A, sa, ka, B, sb, kb) {
   const n = na * nb, T = new Uint8Array(n).fill(255);
   T[start] = 0;
-  for (let d = 0, grew = true; grew; d++) {
-    grew = false;
+  for (let d = 0, seen = 1, grew = 1; grew; d++) {
+    grew = 0;
+    const back = 2 * seen > n, want = back ? 255 : d;
     for (let i = 0; i < n; i++) {
-      if (T[i] !== d) continue;
+      if (T[i] !== want) continue;
       const a = ((i / nb) | 0) * sa, b = (i % nb) * sb;
       for (let k = 0; k < ka.length; k++) {
         const j = A[a + ka[k]] * nb + (nb > 1 ? B[b + kb[k]] : 0);
-        if (T[j] === 255) { T[j] = d + 1; grew = true; }
+        if (back) { if (T[j] === d) { T[i] = d + 1; grew++; break; } }
+        else if (T[j] === 255) { T[j] = d + 1; grew++; }
       }
     }
+    seen += grew;
   }
   return T;
 }
@@ -409,4 +412,3 @@ for (const c of cubes) {
   mkdirSync(join(OUT, c.id), { recursive: true });
   writeFileSync(join(OUT, c.id, 'solution.txt'), c.sol.map(NAME).join(' ') + '\n');
 }
-process.stderr.write(`steps ${steps} lengths ${cubes.map((c) => c.best).join(' ')}\n`);

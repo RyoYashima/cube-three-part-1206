@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 const IN = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const BUDGET = Number(process.argv[2] ?? 1e8);
+const BUDGET = Number(process.argv[2] ?? 1.6e8);
 
 const NORMAL = [[0, 1, 0], [1, 0, 0], [0, 0, 1], [0, -1, 0], [-1, 0, 0], [0, 0, -1]];
 const POS = [], FACE = [];

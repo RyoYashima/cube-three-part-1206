@@ -12,7 +12,7 @@ import { join } from 'node:path';
 
 const IN = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const BUDGET = Number(process.argv[2] ?? 1.2e8); // counted search steps for the whole set
+const BUDGET = Number(process.argv[2] ?? 1e8); // counted search steps for the whole set
 
 // ---------- the facelets: Kociemba's order, faces U R F D L B, rows as seen from outside ----------
 const NORMAL = [[0, 1, 0], [1, 0, 0], [0, 0, 1], [0, -1, 0], [-1, 0, 0], [0, 0, -1]];
@@ -204,20 +204,22 @@ function slot(k) {
 }
 const LT = [], LF = [], LS = [];
 {
-  let ft = [0], ff = [0], fs = [SLICE0];
+  const AT = new Uint16Array(1 << 21), AF = new Uint16Array(1 << 21), AS = new Uint16Array(1 << 21);
+  AS[0] = SLICE0;
   HT[slot(key(0, 0, SLICE0))] = key(0, 0, SLICE0) + 1;
-  for (let d = 0; ; d++) {
-    LT.push(Uint16Array.from(ft)); LF.push(Uint16Array.from(ff)); LS.push(Uint16Array.from(fs));
+  for (let d = 0, lo = 0, hi = 1; ; d++) { // the states d moves out sit at lo .. hi - 1
+    LT.push(AT.subarray(lo, hi)); LF.push(AF.subarray(lo, hi)); LS.push(AS.subarray(lo, hi));
     if (d === 6) break;
-    const nt = [], nf = [], ns = [];
-    for (let i = 0; i < ft.length; i++)
+    let n = hi;
+    for (let i = lo; i < hi; i++)
       for (let m = 0; m < 18; m++) {
-        const t = TM[ft[i] * 18 + m], f = FM[ff[i] * 18 + m], s = SM[fs[i] * 18 + m], k = key(t, f, s), j = slot(k);
+        const t = TM[AT[i] * 18 + m], f = FM[AF[i] * 18 + m], s = SM[AS[i] * 18 + m], k = key(t, f, s), j = slot(k);
         const back = 1 << (3 + inv(m));
-        if (HT[j] === 0) { HT[j] = k + 1; HT[j + 1] = (d + 1) | back; nt.push(t); nf.push(f); ns.push(s); }
+        if (HT[j] === 0) { HT[j] = k + 1; HT[j + 1] = (d + 1) | back; AT[n] = t; AF[n] = f; AS[n++] = s; }
         else if ((HT[j + 1] & 7) === d + 1) HT[j + 1] |= back;
       }
-    ft = nt; ff = nf; fs = ns;
+    lo = hi;
+    hi = n;
   }
 }
 // Every state within seven moves, as three bits inside one 32-bit word of a 16 MB filter (false hits only cost time).

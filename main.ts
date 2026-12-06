@@ -12,7 +12,7 @@ import { join } from 'node:path';
 
 const IN = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const BUDGET = Number(process.argv[2] ?? 2.4e8); // counted search steps for the whole set
+const BUDGET = Number(process.argv[2] ?? 1.2e8); // counted search steps for the whole set
 
 // ---------- the facelets: Kociemba's order, faces U R F D L B, rows as seen from outside ----------
 const NORMAL = [[0, 1, 0], [1, 0, 0], [0, 0, 1], [0, -1, 0], [-1, 0, 0], [0, 0, -1]];
@@ -151,10 +151,17 @@ for (let m = 0; m < 18; m++) {
   for (let f = 0; f < 2048; f++) FM[f * 18 + m] = flip(mul(withFlip(f), MOVE[m]));
   for (let s = 0; s < 495; s++) SM[s * 18 + m] = slice(mul(withSlice(s), MOVE[m]));
 }
+const tmp = new Int8Array(8);
 for (let r = 0; r < 40320; r++) {
   const p = unrank(r, 8);
-  for (let m = 0; m < 18; m++) CPM[r * 18 + m] = rank(MOVE[m].cp.map((q) => p[q]), 8);
-  HM.forEach((m, k) => { UDM[r * 10 + k] = rank(MOVE[m].ep.slice(0, 8).map((q) => p[q]), 8); });
+  for (let m = 0; m < 18; m++) {
+    for (let i = 0; i < 8; i++) tmp[i] = p[MOVE[m].cp[i]];
+    CPM[r * 18 + m] = rank(tmp, 8);
+  }
+  for (let k = 0; k < 10; k++) {
+    for (let i = 0; i < 8; i++) tmp[i] = p[MOVE[HM[k]].ep[i]];
+    UDM[r * 10 + k] = rank(tmp, 8);
+  }
 }
 for (let r = 0; r < 24; r++) {
   const p = unrank(r, 4);
@@ -162,39 +169,43 @@ for (let r = 0; r < 24; r++) {
 }
 
 // ---------- distance tables ----------
-function bfs(n, start, moves, next) {
-  const T = new Uint8Array(n).fill(255);
+// Distances over pairs (a, b) of coordinates, a moved by table A (row length sa, columns ka), b by B (sb, kb).
+function bfs(na, nb, start, A, sa, ka, B, sb, kb) {
+  const n = na * nb, T = new Uint8Array(n).fill(255);
   T[start] = 0;
   for (let d = 0, grew = true; grew; d++) {
     grew = false;
-    for (let i = 0; i < n; i++)
-      if (T[i] === d)
-        for (let k = 0; k < moves; k++) {
-          const j = next(i, k);
-          if (T[j] === 255) { T[j] = d + 1; grew = true; }
-        }
+    for (let i = 0; i < n; i++) {
+      if (T[i] !== d) continue;
+      const a = ((i / nb) | 0) * sa, b = (i % nb) * sb;
+      for (let k = 0; k < ka.length; k++) {
+        const j = A[a + ka[k]] * nb + (nb > 1 ? B[b + kb[k]] : 0);
+        if (T[j] === 255) { T[j] = d + 1; grew = true; }
+      }
+    }
   }
   return T;
 }
-const TS = bfs(2187 * 495, SLICE0, 18, (i, m) => TM[((i / 495) | 0) * 18 + m] * 495 + SM[(i % 495) * 18 + m]);
-const FS = bfs(2048 * 495, SLICE0, 18, (i, m) => FM[((i / 495) | 0) * 18 + m] * 495 + SM[(i % 495) * 18 + m]);
-const CS = bfs(40320 * 24, 0, 10, (i, k) => CPM[((i / 24) | 0) * 18 + HM[k]] * 24 + SPM[(i % 24) * 10 + k]);
-const ES = bfs(40320 * 24, 0, 10, (i, k) => UDM[((i / 24) | 0) * 10 + k] * 24 + SPM[(i % 24) * 10 + k]);
-const CD = bfs(40320, 0, 10, (i, k) => CPM[i * 18 + HM[k]]); // corners alone, inside H
+const ALL = Uint8Array.from(MOVE.keys()), TEN = Uint8Array.from(HM.keys()), HMA = Uint8Array.from(HM);
+const TS = bfs(2187, 495, SLICE0, TM, 18, ALL, SM, 18, ALL);
+const FS = bfs(2048, 495, SLICE0, FM, 18, ALL, SM, 18, ALL);
+const CS = bfs(40320, 24, 0, CPM, 18, HMA, SPM, 10, TEN);
+const ES = bfs(40320, 24, 0, UDM, 10, TEN, SPM, 10, TEN);
+const CD = bfs(40320, 1, 0, CPM, 18, HMA, null, 0, TEN); // corners alone, inside H
 
 // Every phase-one state up to six moves from solved, in a hash table (key + 1, then distance | moves that lower it << 3),
 // and as lists by distance: these are the endings, and the exact distance near the end of an opening.
 const key = (t, f, s) => (t * 2048 + f) * 495 + s; // up to 2.2e9: unsigned 32 bits
-const HB = 21, HMASK = (1 << HB) - 1, HK = new Uint32Array(1 << HB), HV = new Uint32Array(1 << HB);
+const HB = 21, HMASK = (2 << HB) - 2, HT = new Uint32Array(2 << HB); // pairs side by side: one cache line a probe
 function slot(k) {
-  let i = Math.imul(k ^ (k >>> 13), 0x5bd1e995) >>> (32 - HB);
-  while (HK[i] !== 0 && HK[i] !== k + 1) i = (i + 1) & HMASK;
+  let i = (Math.imul(k ^ (k >>> 13), 0x5bd1e995) >>> (32 - HB)) << 1;
+  while (HT[i] !== 0 && HT[i] !== k + 1) i = (i + 2) & HMASK;
   return i;
 }
 const LT = [], LF = [], LS = [];
 {
   let ft = [0], ff = [0], fs = [SLICE0];
-  HK[slot(key(0, 0, SLICE0))] = key(0, 0, SLICE0) + 1;
+  HT[slot(key(0, 0, SLICE0))] = key(0, 0, SLICE0) + 1;
   for (let d = 0; ; d++) {
     LT.push(Uint16Array.from(ft)); LF.push(Uint16Array.from(ff)); LS.push(Uint16Array.from(fs));
     if (d === 6) break;
@@ -203,8 +214,8 @@ const LT = [], LF = [], LS = [];
       for (let m = 0; m < 18; m++) {
         const t = TM[ft[i] * 18 + m], f = FM[ff[i] * 18 + m], s = SM[fs[i] * 18 + m], k = key(t, f, s), j = slot(k);
         const back = 1 << (3 + inv(m));
-        if (HK[j] === 0) { HK[j] = k + 1; HV[j] = (d + 1) | back; nt.push(t); nf.push(f); ns.push(s); }
-        else if ((HV[j] & 7) === d + 1) HV[j] |= back;
+        if (HT[j] === 0) { HT[j] = k + 1; HT[j + 1] = (d + 1) | back; nt.push(t); nf.push(f); ns.push(s); }
+        else if ((HT[j + 1] & 7) === d + 1) HT[j + 1] |= back;
       }
     ft = nt; ff = nf; fs = ns;
   }
@@ -227,6 +238,9 @@ for (let d = 0; d <= 6; d++)
     }
 
 // ---------- views: the cube turned so that one of its axes is U-D, as it is or inverted ----------
+const TW = [...Array(2187).keys()].map((t) => withTwist(t).co);
+const FL = [...Array(2048).keys()].map((f) => withFlip(f).eo);
+const SL = [...Array(495).keys()].map((k) => withSlice(k).ep);
 const AXES = [(v) => v, (v) => [-v[1], v[0], v[2]], (v) => [v[0], v[2], -v[1]]];
 function views(s) {
   return AXES.flatMap((rot) => {
@@ -235,9 +249,10 @@ function views(s) {
     return [false, true].map((isInv) => {
       const x = isInv ? inverse(c) : c;
       // The phase-one coordinates of (ending then x), each a relabelling of the ending's own.
-      const T = Uint16Array.from({ length: 2187 }, (_, t) => twist(mul(withTwist(t), x)));
-      const F = Uint16Array.from({ length: 2048 }, (_, f) => flip(mul(withFlip(f), x)));
-      const S = Uint16Array.from({ length: 495 }, (_, k) => slice(mul(withSlice(k), x)));
+      const T = new Uint16Array(2187), F = new Uint16Array(2048), S = new Uint16Array(495);
+      for (let t = 0; t < 2187; t++) { let v = 0; for (let i = 0; i < 7; i++) v = 3 * v + ((TW[t][x.cp[i]] + x.co[i]) % 3); T[t] = v; }
+      for (let f = 0; f < 2048; f++) { let v = 0; for (let i = 0; i < 11; i++) v = 2 * v + (FL[f][x.ep[i]] ^ x.eo[i]); F[f] = v; }
+      for (let k = 0; k < 495; k++) { let v = 0, c = 0; for (let p = 0; p < 12; p++) if (SL[k][x.ep[p]] >= 8) v += choose(p, ++c); S[k] = v; }
       return { x, isInv, back, T, F, S };
     });
   });
@@ -271,25 +286,24 @@ const path = new Uint8Array(32), mid = new Uint8Array(32);
 // The actual move lists of the current ending state (all of its shortest ones), found by walking down the distances.
 function endings() {
   const out = [], seq = [];
-  const walk = (t, f, s, d, next) => {
+  // seq holds the ending's moves last first; cp, ep are those moves then the view's cube (one move more on the left
+  // at each step down).
+  const walk = (t, f, s, d, next, cp, ep) => {
     if (d === 0) {
-      const m = seq.slice().reverse();
-      let cp = ID.cp, ep = ID.ep;
-      for (const k of m) { cp = permute(cp, MOVE[k].cp); ep = permute(ep, MOVE[k].ep); }
-      out.push({ m, cp: rank(permute(cp, V.x.cp), 8), ep: permute(ep, V.x.ep) });
+      out.push({ m: seq.slice().reverse(), cp: rank(cp, 8), ep });
       return;
     }
-    const mask = HV[slot(key(t, f, s))] >>> 3;
+    const mask = HT[slot(key(t, f, s)) + 1] >>> 3;
     for (let k = 0; k < 18; k++)
       if ((mask >> k) & 1) {
-        const em = inv(k), g = (em / 3) | 0;
+        const em = inv(k), g = (em / 3) | 0, M = MOVE[em];
         if (g === next || (next >= 0 && next === g - 3)) continue;
         seq.push(em);
-        walk(TM[t * 18 + k], FM[f * 18 + k], SM[s * 18 + k], d - 1, g);
+        walk(TM[t * 18 + k], FM[f * 18 + k], SM[s * 18 + k], d - 1, g, cp.map((p) => M.cp[p]), ep.map((p) => M.ep[p]));
         seq.pop();
       }
   };
-  walk(E0, E1, E2, eLen, -1);
+  walk(E0, E1, E2, eLen, -1, V.x.cp, V.x.ep);
   return out;
 }
 
@@ -344,10 +358,10 @@ function open(t, f, s, r, last, n) {
       if ((BW[bword] & b) !== b) return;
     } else {
       const j = slot(k);
-      if (HK[j] === 0) return;
-      const d = HV[j] & 7;
+      if (HT[j] === 0) return;
+      const v = HT[j + 1], d = v & 7;
       if (d > r) return;
-      if (d === r) return exact(HV[j], t, f, s, r, last, n); // no slack left
+      if (d === r) return exact(v, t, f, s, r, last, n); // no slack left
     }
   }
   const t18 = t * 18, f18 = f * 18, s18 = s * 18, r1 = r - 1;
@@ -375,7 +389,7 @@ function exact(v, t, f, s, r, last, n) {
     if (r === 1) { steps++; found(n + 1); continue; }
     if (++steps > limit) { stopped = true; return; }
     const t2 = TM[t18 + m], f2 = FM[f18 + m], s2 = SM[s18 + m];
-    exact(HV[slot(key(t2, f2, s2))], t2, f2, s2, r - 1, MF[m], n + 1);
+    exact(HT[slot(key(t2, f2, s2)) + 1], t2, f2, s2, r - 1, MF[m], n + 1);
     if (stopped) return;
   }
 }
